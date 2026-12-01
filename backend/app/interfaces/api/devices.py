@@ -1,3 +1,4 @@
+from app.infrastructure.mqtt.runtime import build_sampling_service
 from typing import Literal
 from uuid import UUID
 
@@ -48,7 +49,7 @@ def get_assignment_service(
 def get_sampling_service(
     session: Session = Depends(get_session),
 ) -> SamplingService:
-    return SamplingService(SamplingRepository(session))
+    return build_sampling_service(session)
 
 
 @router.get("", response_model=list[DeviceDto])

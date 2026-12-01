@@ -288,6 +288,7 @@ class CommandLogRow(Base):
     __tablename__ = "command_log"
 
     __table_args__ = (
+        Index("ix_command_log_created_at", "created_at"),
         CheckConstraint(
             "status IN ('success', 'failed', 'rejected')",
             name="ck_command_log_status",
@@ -331,6 +332,9 @@ class CommandLogRow(Base):
 class AlertRow(Base):
     __tablename__ = "alerts"
     __table_args__ = (
+        Index("ix_alerts_status_created_at", "status", "created_at"),
+        Index("ix_alerts_location_created_at", "location_id", "created_at"),
+        Index("ix_alerts_zone_created_at", "zone_id", "created_at"),
         CheckConstraint(
             "severity IN ('info', 'warning', 'critical')",
             name="ck_alerts_severity",

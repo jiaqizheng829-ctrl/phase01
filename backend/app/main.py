@@ -1,3 +1,7 @@
+from app.infrastructure.mqtt.runtime import mqtt_subscriber
+from app.interfaces.api.device_readings import router as device_readings_router
+from app.infrastructure.realtime import connection_manager
+from app.interfaces.api.ws import router as ws_router
 from app.interfaces.api.alerts import router as alerts_router
 import asyncio
 import os
@@ -31,6 +35,8 @@ async def lifespan(app: FastAPI):
         and not os.environ.get("TEST_DATABASE_URL")
     )
 
+    await connection_manager.start()
+
     stop = asyncio.Event()
     task = None
 
@@ -38,11 +44,18 @@ async def lifespan(app: FastAPI):
         task = asyncio.create_task(run_sampling_loop(stop))
 
     try:
+        mqtt_subscriber.start()
         yield
     finally:
         stop.set()
-        if task is not None:
-            await task
+        try:
+            if task is not None:
+                await task
+        finally:
+            try:
+                await asyncio.to_thread(mqtt_subscriber.stop)
+            finally:
+                await connection_manager.stop()
 
 
 app = FastAPI(
@@ -70,6 +83,7 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(sensors_router)
 app.include_router(devices_router)
+app.include_router(device_readings_router)
 app.include_router(locations_router)
 app.include_router(automation_router)
 app.include_router(overview_router)
@@ -77,6 +91,7 @@ app.include_router(actuator_states_router)
 app.include_router(actuator_executions_router)
 app.include_router(commands_router)
 app.include_router(alerts_router)
+app.include_router(ws_router)
 
 add_scalar_reference(app, route="/scalar")
 

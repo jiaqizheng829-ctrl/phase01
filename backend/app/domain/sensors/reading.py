@@ -30,7 +30,7 @@ class Reading:
         if not isinstance(self.unit, str) or not self.unit.strip():
             raise ReadingError("Reading unit is required.")
 
-        if self.source not in ("simulation", "vendor", "mqtt"):
+        if self.source not in ("simulation", "vendor", "mqtt", "http"):
             raise ReadingError("Unknown reading source.")
 
         if (

@@ -10,6 +10,7 @@ from app.application.alerts.subscribers import (
 from app.domain.events.bus import EventBus
 from app.domain.events.events import (
     ActuatorStateChanged,
+    AlertCreated,
     CommandFailed,
     ReadingCreated,
     ThresholdCrossed,
@@ -34,11 +35,28 @@ def build_event_bus(
     def save_alert(**fields: object) -> None:
         with session_factory() as session:
             try:
-                AlertRepository(session).add(**fields)
+                row = AlertRepository(session).add(**fields)
+
+                # Copy generated fields before commit expires the ORM row.
+                event = AlertCreated(
+                    id=row.id,
+                    device_id=row.device_id,
+                    location_id=row.location_id,
+                    zone_id=row.zone_id,
+                    severity=row.severity,
+                    message=row.message,
+                    triggering_event_type=row.event_type,
+                    status=row.status,
+                    created_at=row.created_at,
+                )
+
                 session.commit()
             except Exception:
                 session.rollback()
                 raise
+
+        # Notify listeners only after persistence succeeds.
+        bus.publish(event)
 
     moisture = MoistureThresholdSubscriber(bus, load_threshold)
     persistence = AlertPersistenceSubscriber(save_alert)

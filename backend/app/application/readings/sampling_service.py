@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Protocol
 from uuid import UUID
 
@@ -20,8 +21,14 @@ class SamplingStore(Protocol):
 
 
 class SamplingService:
-    def __init__(self, repository: SamplingStore):
+    def __init__(
+        self,
+        repository: SamplingStore,
+        *,
+        after_save: Callable[[SamplingDto], None] | None = None,
+    ):
         self.repository = repository
+        self.after_save = after_save
 
     def update(
         self,
@@ -47,8 +54,11 @@ class SamplingService:
 
         saved_id, saved_interval, saved_tracking = result
 
-        return SamplingDto(
+        saved = SamplingDto(
             device_id=saved_id,
             sampling_interval_seconds=saved_interval,
             tracking_enabled=saved_tracking,
         )
+        if self.after_save is not None:
+            self.after_save(saved)
+        return saved

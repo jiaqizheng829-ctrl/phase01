@@ -25,6 +25,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://greenhouse:greenhouse@db:5432/greenhouse
       CORS_ORIGINS: http://localhost:5173
+      MQTT_BROKER_URL: ${MQTT_BROKER_URL:-}
     volumes:
       - ./backend:/app
     depends_on:
@@ -45,5 +46,15 @@ services:
       backend:
         condition: service_started
 
+  mosquitto:
+    image: eclipse-mosquitto:2
+    profiles: ["mqtt"]
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+
 volumes:
   postgres_data:
+  mosquitto_data:

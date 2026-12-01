@@ -1,3 +1,9 @@
+import {
+  getRealtimeStatus,
+  subscribeRealtime,
+  subscribeRealtimeStatus,
+} from "../../services/realtime";
+
 import { useEffect, useState } from "react";
 
 import { getAlerts, type AlertDto } from "../../api/alerts";
@@ -90,15 +96,62 @@ export default function EventFeed({ refreshKey = 0 }: Props) {
     };
   }, [locationId, refreshKey, reloadKey]);
 
+  const [liveStatus, setLiveStatus] = useState(getRealtimeStatus);
+
+  useEffect(() => subscribeRealtimeStatus(setLiveStatus), []);
+
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
     let inFlight = false;
+    let pushed: AlertDto[] = [];
+
+    function newest(rows: AlertDto[]): AlertDto[] {
+      const unique = new Map(rows.map((row) => [row.id, row]));
+      return [...unique.values()]
+        .sort((a, b) => {
+          const difference = Date.parse(b.created_at) - Date.parse(a.created_at);
+          return difference || b.id.localeCompare(a.id);
+        })
+        .slice(0, 50);
+    }
 
     setAlerts([]);
     setLoading(true);
     setError(null);
     setLastUpdated(null);
+
+    const unsubscribe = subscribeRealtime((event) => {
+      if (!active || event.type !== "alert.created") return;
+
+      const payload = event.payload;
+      if (typeof payload !== "object" || payload === null) return;
+
+      const row = payload as Record<string, unknown>;
+      if (
+        typeof row.id !== "string" ||
+        typeof row.message !== "string" ||
+        typeof row.event_type !== "string" ||
+        typeof row.created_at !== "string" ||
+        !Number.isFinite(Date.parse(row.created_at)) ||
+        !["info", "warning", "critical"].includes(String(row.severity)) ||
+        row.status !== "active" ||
+        !["device_id", "location_id", "zone_id"].every(
+          (key) => row[key] === null || typeof row[key] === "string",
+        )
+      ) {
+        return;
+      }
+
+      const incoming = payload as AlertDto;
+      if (locationId && incoming.location_id !== locationId) return;
+      if (zoneId && incoming.zone_id !== zoneId) return;
+
+      // Keep frames that arrive while the initial REST snapshot loads.
+      pushed = newest([...pushed, incoming]);
+      setAlerts((current) => newest([...current, incoming]));
+      setLastUpdated(new Date().toLocaleTimeString());
+    });
 
     async function load() {
       if (inFlight) return;
@@ -116,7 +169,8 @@ export default function EventFeed({ refreshKey = 0 }: Props) {
         );
 
         if (!active) return;
-        setAlerts(rows);
+        setAlerts(newest([...rows, ...pushed]));
+        pushed = [];
         setError(null);
         setLastUpdated(new Date().toLocaleTimeString());
       } catch (err) {
@@ -127,15 +181,20 @@ export default function EventFeed({ refreshKey = 0 }: Props) {
       }
     }
 
+    // Initial snapshot, filter changes, manual refresh, and reconnect.
     void load();
-    const timer = window.setInterval(() => void load(), 5000);
+
+    const timer = liveStatus === "connected"
+      ? undefined
+      : window.setInterval(() => void load(), 5000);
 
     return () => {
       active = false;
+      unsubscribe();
       controller.abort();
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
     };
-  }, [locationId, zoneId, refreshKey, reloadKey]);
+  }, [locationId, zoneId, refreshKey, reloadKey, liveStatus]);
 
   return (
     <section
@@ -156,7 +215,7 @@ export default function EventFeed({ refreshKey = 0 }: Props) {
       </div>
 
       <p className="mt-2 text-sm text-slate-400">
-        Latest 50 active alerts, newest first. Updates every 5 seconds.
+        Latest 50 active alerts, newest first. Live updates when connected; polls every 5 seconds when disconnected.
       </p>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -207,7 +266,7 @@ export default function EventFeed({ refreshKey = 0 }: Props) {
 
       {error && (
         <p role="alert" className="mt-4 rounded-lg bg-red-950 p-3 text-red-300">
-          {error} Retrying automatically.
+          {error} Click Refresh to retry.
         </p>
       )}
 

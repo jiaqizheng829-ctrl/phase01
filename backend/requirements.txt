@@ -7,3 +7,4 @@ pydantic-settings
 scalar-fastapi
 pytest
 httpx
+paho-mqtt>=2.1,<3

@@ -7,6 +7,7 @@ import {
 } from "react-router-dom";
 
 import HealthStatus from "./components/HealthStatus";
+import RealtimeStatus from "./components/RealtimeStatus";
 import HomePage from "./pages/HomePage";
 import DashboardPage from "./pages/DashboardPage";
 
@@ -39,7 +40,10 @@ export default function App() {
               </NavLink>
             </nav>
 
-            <HealthStatus />
+            <div className="flex flex-wrap items-center gap-4">
+              <HealthStatus />
+              <RealtimeStatus />
+            </div>
           </div>
         </header>
 

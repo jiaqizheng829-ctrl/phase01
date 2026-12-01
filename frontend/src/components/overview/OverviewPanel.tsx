@@ -1,3 +1,4 @@
+import { subscribeRealtime, subscribeRealtimeStatus } from "../../services/realtime";
 import { useEffect, useState } from "react";
 
 import {
@@ -23,33 +24,79 @@ function LocationOverview({ locationId }: { locationId: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    let active = true;
+    let inFlight = false;
+    let pending = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     setLoading(true);
     setError(null);
 
     async function load() {
+      if (!active) return;
+      if (inFlight) {
+        pending = true;
+        return;
+      }
+      inFlight = true;
       try {
-        const result = await fetchOverview(
-          locationId,
-          controller.signal,
-        );
-
-        if (!controller.signal.aborted) {
+        const result = await fetchOverview(locationId, controller.signal);
+        if (active) {
           setOverview(result);
+          setError(null);
         }
       } catch (error) {
-        if (!controller.signal.aborted) {
-          setError(errorMessage(error));
-        }
+        if (active) setError(errorMessage(error));
       } finally {
-        if (!controller.signal.aborted) {
+        inFlight = false;
+        if (active) {
           setLoading(false);
+          if (pending) {
+            pending = false;
+            schedule();
+          }
         }
       }
     }
 
+    function schedule() {
+      if (!active || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, 150);
+    }
+
+    const unsubscribe = subscribeRealtime((event) => {
+      if (![
+        "reading.created",
+        "alert.created",
+        "actuator.state_changed",
+      ].includes(event.type)) return;
+
+      const p = event.payload;
+      if (
+        typeof p === "object" && p !== null &&
+        "location_id" in p && p.location_id === locationId &&
+        "zone_id" in p && typeof p.zone_id === "string"
+      ) {
+        schedule();
+      }
+    });
+
+    const unsubscribeStatus = subscribeRealtimeStatus((status) => {
+      if (status === "connected") schedule();
+    });
+
     void load();
-    return () => controller.abort();
+
+    return () => {
+      active = false;
+      unsubscribe();
+      unsubscribeStatus();
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, [locationId, refresh]);
 
   return (
@@ -281,7 +328,7 @@ export default function OverviewPanel({
       </h2>
       <p className="mt-1 text-sm text-slate-400">
         View assigned devices, latest readings and recommendations.
-        Use Refresh to load current data.
+        Zone events refresh this overview while connected.
       </p>
 
       {loading ? (

@@ -661,4 +661,344 @@ The teacher's example projects were used as references. They are separate from t
 
 The Phase 1 foundation was compared with the course example, and some corrections were adapted from it.
 
-AI assistance was used for implementation guidance, debugging, test examples, and documentation drafts in Phases 4鈥?0.
+
+# Phase 12 — API, WebSocket and schema hardening
+
+This section describes the current implementation. Earlier phase sections
+below are historical and may describe polling or adapter-only behavior
+that Phase 12 has replaced.
+
+## Start the simulation demo without MQTT
+
+Run these commands in PowerShell from the project root:
+
+```powershell
+$env:MQTT_BROKER_URL = ""
+docker compose -f compose.yml up -d --build
+docker compose -f compose.yml exec backend alembic upgrade head
+docker compose -f compose.yml exec backend python -m app.infrastructure.seed_demo
+```
+
+If the optional broker was previously started, stop it:
+
+```powershell
+docker compose -f compose.yml --profile mqtt stop mosquitto
+```
+
+Open:
+
+- Dashboard: http://localhost:5173/dashboard
+- Overview: http://localhost:5173/dashboard#overview
+- REST documentation: http://localhost:8000/scalar
+- Health: http://localhost:8000/health
+
+Select **Phase 12 Demo** in Overview. The seed creates an assigned
+simulation light sensor with a five-second sampling interval and tracking
+enabled. Running the seed again preserves existing records and settings.
+
+With `WS: connected`, readings update without clicking Read now or
+refreshing the page. Simulation needs neither hardware nor a broker.
+
+## Dashboard WebSocket
+
+Dashboard endpoint: `ws://localhost:8000/api/ws`.
+
+The frontend derives the WebSocket URL from `VITE_API_BASE_URL`, switching
+HTTP to WS and HTTPS to WSS. REST clients share the API base URL defined
+in `frontend/src/services/api.ts`. Feature routes use `/api`; `/health`
+is the health-check endpoint.
+
+Messages use this envelope:
+
+```json
+{
+  "type": "reading.created",
+  "payload": {
+    "device_id": "UUID string",
+    "location_id": "UUID string or null",
+    "zone_id": "UUID string or null",
+    "value": 500.0,
+    "unit": "lux",
+    "source": "simulation",
+    "recorded_at": "ISO timestamp"
+  }
+}
+```
+
+The server also sends `actuator.state_changed` and `alert.created`.
+Alert payloads include the persisted alert ID, assignment IDs, severity,
+message, triggering `event_type`, status and creation timestamp.
+
+The dashboard subscriber forwards events from the existing EventBus.
+It does not duplicate reading ingestion, alert rules or command logic.
+This is a dashboard channel; controllers use HTTP or MQTT instead.
+
+Sensor cards apply reading messages directly. Sensor-history polling
+stops while connected and resumes every five seconds when disconnected.
+EventFeed uses live alert messages with the same polling fallback.
+Initial loads and reconnections fetch current data.
+
+Overview refreshes its REST snapshot after relevant location/zone events,
+including readings and alerts. It does not use a periodic readings poll.
+
+The header displays connected, connecting or down. The client reconnects
+with bounded backoff. Tracking-disabled HTTP/MQTT readings are stored but
+do not publish reading events.
+
+## Device HTTP
+
+Controllers use:
+
+- `GET /api/devices/{id}/sampling`
+- `POST /api/devices/{id}/readings`
+- `PATCH /api/devices/{id}/sampling`
+
+Example reading body:
+
+```json
+{"value": 500.0, "unit": "lux"}
+```
+
+POST calls the existing translator with `source="http"`, then
+ReadingIngest. Unknown devices return 404 and are logged.
+
+An HTTP controller reads its saved sampling settings and applies the
+interval locally. Sampling PATCH updates those settings; the backend
+does not poll the controller or push configuration to it.
+
+## Optional MQTT
+
+Start the optional broker and enable the subscriber:
+
+```powershell
+$env:MQTT_BROKER_URL = "mqtt://mosquitto:1883"
+docker compose -f compose.yml --profile mqtt up -d mosquitto backend
+```
+
+The subscriber starts only when a broker URL is configured.
+Normal simulation startup does not require the MQTT profile.
+
+For a registered sensor with `default_config.protocol="mqtt"`:
+
+- Publish readings to `greenhouse/devices/{id}/reading`.
+- Use the same reading body as HTTP.
+- The subscriber translates with `source="mqtt"` and calls ReadingIngest.
+- Unknown devices are logged and dropped.
+- Sampling PATCH publishes retained configuration to
+  `greenhouse/devices/{id}/config` when the broker is configured.
+
+Configuration payload:
+
+```json
+{"sampling_interval_seconds": 30, "tracking_enabled": true}
+```
+
+A controller should subscribe to its config topic and apply the retained
+settings. HTTP controllers use GET sampling instead.
+
+## Schema and verification
+
+The hardening revision is `44afb0c34533`, following `d84312726da4`.
+It adds indexes for command history and alert status/location/zone
+queries ordered by creation time. Earlier migrations are preserved.
+
+An empty PostgreSQL database was migrated to head successfully.
+`alembic check` reported no new upgrade operations.
+
+Verification results:
+
+- Complete backend suite: **261 passed, 1 warning**.
+- Frontend TypeScript check and production build passed.
+- WebSocket connection and all three event types checked.
+- Simulation readings and Overview updated without page refresh.
+- Connected sensor-history polling was checked as stopped.
+- Disconnect and reconnect behavior checked manually.
+- HTTP reading storage and live display checked.
+- A real MQTT reading was stored and returned by the API.
+- A new MQTT subscriber received retained sampling configuration.
+- Repeated demo seeding preserved existing records.
+
+The warning is a Starlette TestClient dependency deprecation warning.
+
+## Operational limits
+
+Run one backend worker: the EventBus and WebSocket connections are
+process-local. WebSocket delivery has no durable replay or outbox.
+The connection manager has a bounded queue and removes failed clients;
+REST snapshots recover current dashboard data after reconnection.
+
+Course-mode WebSocket connections are accepted without authentication.
+The local MQTT broker allows anonymous access and exposes its host port
+on loopback. Authentication and deployment security require additional
+work before public deployment.
+
+
+## Reproducible HTTP and MQTT smoke checks
+
+Run from the project root in PowerShell after starting the application
+and applying migrations.
+
+### Create dedicated smoke-test sensors
+
+This creates two unassigned light sensors. Repeating the command preserves
+existing records. It does not modify the simulation demo sensor.
+
+```powershell
+@'
+from uuid import NAMESPACE_URL, uuid5
+from sqlalchemy.dialects.postgresql import insert
+from app.infrastructure.db import SessionLocal
+from app.infrastructure.models import DeviceRow
+
+with SessionLocal() as session:
+    for protocol in ("http", "mqtt"):
+        device_id = uuid5(
+            NAMESPACE_URL, f"greenhouse/phase12/smoke/{protocol}"
+        )
+        session.execute(
+            insert(DeviceRow).values(
+                id=device_id,
+                device_type="light_sensor",
+                role="sensor",
+                device_family="edge",
+                display_name=f"Phase 12 {protocol.upper()} smoke",
+                default_config={"protocol": protocol},
+                sampling_interval_seconds=30,
+                tracking_enabled=True,
+            ).on_conflict_do_nothing(index_elements=["id"])
+        )
+        print(f"{protocol}: {device_id}")
+    session.commit()
+'@ | docker compose -f compose.yml exec -T backend python -
+```
+
+These are persistent demo records, not rollback-only test data.
+
+### HTTP smoke check
+
+```powershell
+$api = "http://localhost:8000"
+$sensors = Invoke-RestMethod "$api/api/sensors"
+$httpSensor = @($sensors | Where-Object display_name -eq "Phase 12 HTTP smoke")
+if ($httpSensor.Count -ne 1) { throw "Create the smoke sensors first." }
+$httpId = $httpSensor[0].id
+
+Invoke-RestMethod "$api/api/devices/$httpId/sampling"
+
+$reading = Invoke-RestMethod `
+    -Method Post `
+    -Uri "$api/api/devices/$httpId/readings" `
+    -ContentType "application/json" `
+    -Body '{"value":1234.56,"unit":"lux"}'
+
+if ($reading.source -ne "http") { throw "Unexpected source." }
+if ($reading.value -ne 1234.56) { throw "Unexpected value." }
+$reading
+
+Invoke-RestMethod "$api/api/sensors/$httpId/readings?limit=1"
+```
+
+Expected: a saved reading with source `http`. With tracking enabled and
+the dashboard connected, the sensor card updates without page refresh.
+
+### MQTT smoke check
+
+Enable the broker and recreate the backend with the configured URL:
+
+```powershell
+$env:MQTT_BROKER_URL = "mqtt://mosquitto:1883"
+docker compose -f compose.yml --profile mqtt up -d mosquitto backend
+```
+
+Keep the dashboard open with `WS: connected`. In browser developer tools,
+select the `/api/ws` connection in Network and inspect its messages.
+
+Publish a reading from the backend container:
+
+```powershell
+@'
+from uuid import NAMESPACE_URL, uuid5
+from paho.mqtt.publish import single
+
+device_id = uuid5(
+    NAMESPACE_URL, "greenhouse/phase12/smoke/mqtt"
+)
+single(
+    f"greenhouse/devices/{device_id}/reading",
+    payload='{"value":2345.67,"unit":"lux"}',
+    hostname="mosquitto",
+    port=1883,
+    qos=1,
+    retain=False,
+)
+print(f"Published reading for {device_id}")
+'@ | docker compose -f compose.yml exec -T backend python -
+```
+
+After allowing a few seconds for delivery, inspect the saved reading:
+
+```powershell
+$api = "http://localhost:8000"
+$sensors = Invoke-RestMethod "$api/api/sensors"
+$mqttSensor = @($sensors | Where-Object display_name -eq "Phase 12 MQTT smoke")
+if ($mqttSensor.Count -ne 1) { throw "Create the smoke sensors first." }
+$mqttId = $mqttSensor[0].id
+
+$history = @(Invoke-RestMethod "$api/api/sensors/$mqttId/readings?limit=1")
+if ($history.Count -eq 0) { throw "No MQTT reading received." }
+if ($history[0].source -ne "mqtt") { throw "Unexpected source." }
+if ($history[0].value -ne 2345.67) { throw "Unexpected value." }
+$history
+```
+
+Expected: the saved row has source `mqtt`, and a `reading.created`
+WebSocket message contains the same device ID and value when tracking
+is enabled. These unassigned smoke sensors have null location and zone
+IDs, so they do not appear in a location's Overview.
+
+For a new payload, use a different value and update the assertion.
+An old saved row alone does not prove a new delivery.
+
+### Retained sampling configuration
+
+For the dedicated MQTT smoke sensor:
+
+```powershell
+Invoke-RestMethod `
+    -Method Patch `
+    -Uri "$api/api/devices/$mqttId/sampling" `
+    -ContentType "application/json" `
+    -Body '{"sampling_interval_seconds":30,"tracking_enabled":true}'
+
+docker compose -f compose.yml --profile mqtt exec -T mosquitto mosquitto_sub -h localhost -t "greenhouse/devices/$mqttId/config" -C 1 -W 10
+```
+
+Expected: the new subscriber immediately receives the saved interval and
+tracking flag. The configuration is published with retain enabled.
+
+Return to simulation-only operation:
+
+```powershell
+$env:MQTT_BROKER_URL = ""
+docker compose -f compose.yml up -d backend
+docker compose -f compose.yml --profile mqtt stop mosquitto
+```
+
+## Foreign-key deletion policies
+
+Phase 12 preserves the existing foreign-key policies.
+
+| Reference | On parent deletion |
+| --- | --- |
+| Zone → location | CASCADE |
+| Device → location or zone | SET NULL |
+| Sensor reading → device | CASCADE |
+| Automation settings → location | CASCADE |
+| Actuator state → device | CASCADE |
+| Actuator execution log → device | CASCADE |
+| Command log → device | NO ACTION: referenced devices cannot be deleted while command records remain |
+| Alert → device, location or zone | SET NULL: retain the alert history |
+
+The existing device/time readings index supports recent-reading queries.
+The new hardening migration adds command creation-time and alert
+status/location/zone plus creation-time indexes.

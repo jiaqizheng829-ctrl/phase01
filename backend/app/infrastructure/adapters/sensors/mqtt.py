@@ -6,7 +6,15 @@ from app.domain.sensors.reading import Reading, ReadingError
 
 
 class MqttSensorAdapter:
-    def translate(self, device: Device, payload: dict) -> Reading:
+    def translate(
+        self,
+        device: Device,
+        payload: dict,
+        *,
+        source: str = "mqtt",
+    ) -> Reading:
+        if source not in ("mqtt", "http"):
+            raise ReadingError("Device reading source must be mqtt or http.")
         if device.id is None:
             raise ReadingError("The device must be saved before reading.")
 
@@ -14,7 +22,7 @@ class MqttSensorAdapter:
             raise ReadingError("Only sensors can produce readings.")
 
         if not isinstance(payload, dict):
-            raise ReadingError("MQTT payload must be an object.")
+            raise ReadingError("Device payload must be an object.")
 
         value = payload.get("value")
         unit = payload.get("unit")
@@ -24,7 +32,7 @@ class MqttSensorAdapter:
             or not isinstance(value, (int, float))
             or not isfinite(value)
         ):
-            raise ReadingError("MQTT value must be a finite number.")
+            raise ReadingError("Device value must be a finite number.")
 
         if device.device_type == "moisture_sensor":
             if unit != "vwc":
@@ -45,6 +53,6 @@ class MqttSensorAdapter:
             device_id=device.id,
             value=float(value),
             unit=unit,
-            source="mqtt",
+            source=source,
             recorded_at=datetime.now(timezone.utc),
         )

@@ -1,3 +1,9 @@
+import {
+  getRealtimeStatus,
+  subscribeRealtime,
+  subscribeRealtimeStatus,
+} from "../../services/realtime";
+
 import { useEffect, useRef, useState } from "react";
 
 import type { Sensor } from "../../api/sensors";
@@ -44,21 +50,75 @@ export default function SensorCard({ sensor }: Props) {
     };
   }, []);
 
+  const [liveStatus, setLiveStatus] = useState(getRealtimeStatus);
+
+  useEffect(() => {
+    return subscribeRealtimeStatus(setLiveStatus);
+  }, []);
+
+  useEffect(() => {
+    return subscribeRealtime((event) => {
+      if (event.type !== "reading.created") return;
+
+      const payload = event.payload;
+      if (
+        typeof payload !== "object" ||
+        payload === null ||
+        !("device_id" in payload) ||
+        payload.device_id !== sensor.id ||
+        !("value" in payload) ||
+        typeof payload.value !== "number" ||
+        !Number.isFinite(payload.value) ||
+        !("unit" in payload) ||
+        typeof payload.unit !== "string" ||
+        !("source" in payload) ||
+        typeof payload.source !== "string" ||
+        !("recorded_at" in payload) ||
+        typeof payload.recorded_at !== "string" ||
+        !Number.isFinite(Date.parse(payload.recorded_at))
+      ) {
+        return;
+      }
+
+      const source = payload.source;
+      if (
+        source !== "simulation" &&
+        source !== "vendor" &&
+        source !== "mqtt" &&
+        source !== "http"
+      ) {
+        return;
+      }
+
+      const incoming: ReadingDto = {
+        device_id: sensor.id,
+        value: payload.value,
+        unit: payload.unit,
+        source,
+        recorded_at: payload.recorded_at,
+      };
+
+      setLatest((current) =>
+        !current ||
+        Date.parse(incoming.recorded_at) >= Date.parse(current.recorded_at)
+          ? incoming
+          : current,
+      );
+      setLoading(false);
+      setPollError(null);
+    });
+  }, [sensor.id]);
+
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    async function poll() {
+    async function loadLatest() {
       try {
-        const readings = await getReadings(
-          sensor.id,
-          1,
-          controller.signal,
-        );
+        const readings = await getReadings(sensor.id, 1, controller.signal);
 
         if (!controller.signal.aborted) {
           const incoming = readings[0];
-
           if (incoming) {
             setLatest((current) =>
               !current ||
@@ -68,7 +128,6 @@ export default function SensorCard({ sensor }: Props) {
                 : current,
             );
           }
-
           setPollError(null);
         }
       } catch (error) {
@@ -79,21 +138,23 @@ export default function SensorCard({ sensor }: Props) {
         if (!controller.signal.aborted) {
           setLoading(false);
 
-          // Temporary polling; Phase 12 replaces this with WebSocket.
-          timer = setTimeout(() => void poll(), 5000);
+          // Repeated REST requests are only a disconnected fallback.
+          if (liveStatus !== "connected") {
+            timer = setTimeout(() => void loadLatest(), 5000);
+          }
         }
       }
     }
 
-    void poll();
+    // Load a snapshot on mount or connection-status change.
+    // This also catches up on readings missed during disconnection.
+    void loadLatest();
 
     return () => {
       controller.abort();
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
+      if (timer !== undefined) clearTimeout(timer);
     };
-  }, [sensor.id]);
+  }, [sensor.id, liveStatus]);
 
   async function handleRead() {
     setReading(true);

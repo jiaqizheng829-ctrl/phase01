@@ -1,11 +1,10 @@
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+import { API_BASE_URL } from "../services/api";
 
 export type ReadingDto = {
   device_id: string;
   value: number;
   unit: string;
-  source: "simulation" | "vendor" | "mqtt";
+  source: "simulation" | "vendor" | "mqtt" | "http";
   recorded_at: string;
 };
 
